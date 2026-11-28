@@ -8,7 +8,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
 
-const VERSION_APP = "1.0.0";
+const VERSION_APP = "1.1.0";
 const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre",
   "Noviembre", "Diciembre"];
 const TIPOS = { I: "Ingreso", E: "Egreso", P: "Pago", N: "Nómina", T: "Traslado", R: "Retención" };
@@ -160,33 +160,98 @@ function mensajeError(e) {
 }
 
 // ------------------------------------------------------------------ acceso
-function pintarAcceso() {
-  raiz.innerHTML = `<div class="acceso"><form id="f-acceso" autocomplete="on">
+// El QR de Synoxa abre: <app>/#v=<código>. El código trae el acceso de la cuenta del equipo.
+const ES_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const INSTALADA = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+let codigoPendiente = null;
+let avisoInstalar = false;
+let eventoInstalar = null;
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); eventoInstalar = e; });
+
+function leerCodigo(texto) {
+  const t = String(texto || "").trim();
+  const m = t.match(/[#?&]v=([A-Za-z0-9_-]+)/) || t.match(/^([A-Za-z0-9_-]{20,})$/);
+  if (!m) return null;
+  try {
+    const b = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const d = JSON.parse(atob(b + "===".slice((b.length + 3) % 4)));
+    return d.e && d.p ? { correo: d.e, pwd: d.p, texto: m[1] } : null;
+  } catch { return null; }
+}
+
+(function tomarCodigoDeLaDireccion() {
+  const c = leerCodigo(location.hash);
+  if (c) { codigoPendiente = c; history.replaceState(null, "", location.pathname); }
+})();
+
+async function entrarConCodigo(c) {
+  if (auth.currentUser && auth.currentUser.email !== c.correo) await signOut(auth);
+  await signInWithEmailAndPassword(auth, c.correo, c.pwd);
+  try { sessionStorage.setItem("synoxa-enlace", `${location.origin}${location.pathname}#v=${c.texto}`); } catch {}
+  avisoInstalar = !INSTALADA;
+}
+
+function pintarAcceso(error = "") {
+  raiz.innerHTML = `<div class="acceso"><form id="f-acceso" autocomplete="off">
     <img src="iconos/icono-192.png" alt="">
     <h2>Synoxa Móvil</h2>
-    <p class="sub">Entra con la cuenta que conectaste en Synoxa</p>
-    <label class="campo" for="correo">Correo</label>
-    <input class="texto" id="correo" type="email" autocomplete="username" required inputmode="email">
-    <label class="campo" for="pwd">Contraseña</label>
-    <input class="texto" id="pwd" type="password" autocomplete="current-password" required>
+    <p class="sub">Para entrar, en tu PC abre <b>Synoxa &gt; Herramientas &gt; Synoxa Móvil</b> y escanea el
+      código QR con la cámara del celular.</p>
+    ${INSTALADA && ES_IOS ? `<div class="aviso">En iPhone la app de inicio no comparte la sesión con Safari.
+      En Synoxa presiona <b>Copiar enlace</b>, mándatelo (WhatsApp o correo), cópialo y pégalo aquí.</div>` : ""}
+    <label class="campo" for="enlace">¿Te enviaste el enlace? Pégalo aquí</label>
+    <input class="texto" id="enlace" placeholder="https://…#v=…" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button class="btn primario" type="submit">Entrar</button>
-    <div class="error" id="err"></div>
-    <p class="pie"><a href="#" id="olvide" style="color:var(--teal)">Olvidé mi contraseña</a></p>
+    <div class="error" id="err">${esc(error)}</div>
+    <details style="margin-top:14px"><summary class="nota" style="cursor:pointer">Entrar con correo y contraseña</summary>
+      <label class="campo" for="correo">Correo</label>
+      <input class="texto" id="correo" type="email" autocomplete="username" inputmode="email">
+      <label class="campo" for="pwd">Contraseña</label>
+      <input class="texto" id="pwd" type="password" autocomplete="current-password">
+      <button class="btn suave" type="button" id="b-correo" style="width:100%;margin-top:10px">Entrar con correo</button>
+    </details>
   </form></div>`;
   const f = document.getElementById("f-acceso");
+  const err = (t) => { document.getElementById("err").textContent = t; };
   f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const b = f.querySelector("button"); b.disabled = true; b.textContent = "Entrando ...";
+    const c = leerCodigo(f.enlace.value);
+    if (!c) { err("Ese enlace no es válido. Cópialo completo desde Synoxa (botón Copiar enlace)."); return; }
+    const b = f.querySelector("button[type=submit]"); b.disabled = true; b.textContent = "Entrando ...";
+    try { await entrarConCodigo(c); }
+    catch (e) { err(mensajeCodigo(e)); b.disabled = false; b.textContent = "Entrar"; }
+  });
+  document.getElementById("b-correo").addEventListener("click", async () => {
     try { await signInWithEmailAndPassword(auth, f.correo.value.trim(), f.pwd.value); }
-    catch (e) { document.getElementById("err").textContent = mensajeError(e); b.disabled = false; b.textContent = "Entrar"; }
+    catch (e) { err(mensajeError(e)); }
   });
-  document.getElementById("olvide").addEventListener("click", async (ev) => {
-    ev.preventDefault();
-    const c = f.correo.value.trim();
-    if (!c) { document.getElementById("err").textContent = "Escribe tu correo y vuelve a tocar «Olvidé mi contraseña»."; return; }
-    try { await sendPasswordResetEmail(auth, c); toast("Te enviamos un correo para cambiar la contraseña"); }
-    catch (e) { document.getElementById("err").textContent = mensajeError(e); }
-  });
+}
+
+function mensajeCodigo(e) {
+  const c = e?.code || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) {
+    return "Este código ya no sirve (se desvincularon los celulares). Escanea el código nuevo en Synoxa.";
+  }
+  return mensajeError(e);
+}
+
+function tarjetaInstalar() {
+  if (!avisoInstalar || INSTALADA) return "";
+  let enlace = ""; try { enlace = sessionStorage.getItem("synoxa-enlace") || ""; } catch {}
+  if (ES_IOS) {
+    return `<div class="tarjeta" style="border-left:4px solid var(--teal)"><h3>¡Listo, celular vinculado!</h3>
+      <p class="nota" style="margin:0 0 8px">Para tenerla como app en el iPhone:</p>
+      <p style="margin:0 0 6px">1. Toca <b>Copiar enlace de acceso</b>.</p>
+      <p style="margin:0 0 6px">2. En Safari toca <b>Compartir</b> &gt; <b>Agregar a inicio</b>.</p>
+      <p style="margin:0 0 10px">3. Abre Synoxa desde tu pantalla de inicio y pega el enlace.</p>
+      <div class="acciones"><button class="btn suave" data-copiar-enlace="${esc(enlace)}">Copiar enlace de acceso</button>
+      <button class="btn suave" data-accion="ocultar-instalar">Después</button></div></div>`;
+  }
+  return `<div class="tarjeta" style="border-left:4px solid var(--teal)"><h3>¡Listo, celular vinculado!</h3>
+    <p class="nota" style="margin:0 0 10px">Agrega Synoxa a tu pantalla de inicio para abrirla como app.</p>
+    <div class="acciones">${eventoInstalar ? `<button class="btn suave" data-accion="instalar">Instalar app</button>`
+      : `<span class="nota">En Chrome: menú ⋮ &gt; <b>Instalar app</b> o <b>Agregar a la pantalla principal</b>.</span>`}
+    <button class="btn suave" data-accion="ocultar-instalar">Después</button></div></div>`;
 }
 
 // ------------------------------------------------------------------ inicio
@@ -213,11 +278,11 @@ function pintarInicio() {
   const q = norm(E.filtroEmpresas);
   const vis = lista.filter((e) => !q || norm(e.rfc + " " + e.razon).includes(q));
   let html = barra("Synoxa Móvil", E.perfil?.ultima ? `Sincronizado ${fechaHora(E.perfil.ultima)}` : E.usuario.email);
-  html += "<main>";
+  html += "<main>" + tarjetaInstalar();
   if (!lista.length) {
     html += `<div class="tarjeta vacio"><h3>Todavía no hay empresas</h3>
-      <p>En Synoxa (PC) abre <b>Herramientas &gt; Synoxa Móvil</b>, conecta esta cuenta y presiona
-      <b>Guardar y sincronizar ahora</b>.</p></div>`;
+      <p>Synoxa está subiendo la información de tus empresas. En unos minutos toca el botón de actualizar (↻).
+      Si no aparece, en Synoxa (PC) abre <b>Herramientas &gt; Synoxa Móvil</b> y presiona <b>Sincronizar ahora</b>.</p></div>`;
   } else {
     if (lista.length > 6) {
       html += `<div class="buscador">${ICONOS.lupa}<input class="texto" id="f-emp" placeholder="Buscar empresa o RFC"
@@ -235,7 +300,8 @@ function pintarInicio() {
     }
     if (!vis.length) html += `<div class="vacio">Ninguna empresa coincide.</div>`;
   }
-  html += `<p class="pie">${esc(E.usuario.email)}${E.perfil?.equipo ? " · " + esc(E.perfil.equipo) : ""}
+  const quien = /@movil\.synoxa\.app$/i.test(E.usuario.email || "") ? (E.perfil?.contador || "Equipo vinculado") : E.usuario.email;
+  html += `<p class="pie">${esc(quien)}${E.perfil?.equipo ? " · " + esc(E.perfil.equipo) : ""}
     ${E.perfil?.version ? " · Synoxa " + esc(E.perfil.version) : ""}<br>Synoxa Móvil ${VERSION_APP}</p></main>`;
   raiz.innerHTML = html;
   const fe = document.getElementById("f-emp");
@@ -511,8 +577,13 @@ function hoja(contenido) {
 
 // ------------------------------------------------------------------ eventos (delegados)
 document.addEventListener("click", async (ev) => {
-  const t = ev.target.closest("[data-ir],[data-accion],[data-filtro],[data-fila],[data-vista],[data-copiar],[data-uuid]");
+  const t = ev.target.closest("[data-ir],[data-accion],[data-filtro],[data-fila],[data-vista],[data-copiar],[data-uuid],[data-copiar-enlace]");
   if (!t) return;
+  if (t.dataset.copiarEnlace !== undefined) {
+    try { await navigator.clipboard.writeText(t.dataset.copiarEnlace); toast("Enlace copiado"); }
+    catch { prompt("Copia el enlace:", t.dataset.copiarEnlace); }
+    return;
+  }
   if (t.dataset.ir) { ev.preventDefault(); ir(t.dataset.ir); return; }
   if (t.dataset.copiar) {
     try { await navigator.clipboard.writeText(t.dataset.copiar); toast("UUID copiado"); } catch { toast(t.dataset.copiar); }
@@ -537,6 +608,12 @@ document.addEventListener("click", async (ev) => {
   }
   const a = t.dataset.accion;
   if (a === "atras") { ir("#/"); }
+  else if (a === "ocultar-instalar") { avisoInstalar = false; pintar(); }
+  else if (a === "instalar" && eventoInstalar) {
+    eventoInstalar.prompt();
+    try { await eventoInstalar.userChoice; } catch {}
+    eventoInstalar = null; avisoInstalar = false; pintar();
+  }
   else if (a === "salir") {
     if (confirm("¿Cerrar sesión en este teléfono?")) { await signOut(auth); }
   } else if (a === "recargar") {
@@ -546,8 +623,23 @@ document.addEventListener("click", async (ev) => {
   }
 });
 
-onAuthStateChanged(auth, (u) => {
-  E.usuario = u; E.cargado = false; E.rfc = null; E.anios = {}; E.cfdi = {};
+let primeraVez = true;
+onAuthStateChanged(auth, async (u) => {
+  if (primeraVez && codigoPendiente) {   // abierta desde el QR: entra con ese código
+    primeraVez = false;
+    const c = codigoPendiente; codigoPendiente = null;
+    raiz.innerHTML = `<div class="cargando" style="padding-top:40vh"><div class="giro"></div>Vinculando ...</div>`;
+    try {
+      await entrarConCodigo(c);
+      if (E.usuario?.uid !== auth.currentUser?.uid) { E.cargado = false; E.anios = {}; E.cfdi = {}; }
+      E.usuario = auth.currentUser; E.rfc = null;
+      return pintar();
+    }
+    catch (e) { E.usuario = auth.currentUser; if (!E.usuario) return pintarAcceso(mensajeCodigo(e)); }
+  }
+  primeraVez = false;
+  if (E.usuario?.uid !== u?.uid) { E.cargado = false; E.rfc = null; E.anios = {}; E.cfdi = {}; }
+  E.usuario = u;
   if (!u && location.hash) history.replaceState(null, "", location.pathname);
   pintar();
 });
