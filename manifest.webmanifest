@@ -1,0 +1,17 @@
+{
+  "name": "Synoxa Móvil",
+  "short_name": "Synoxa",
+  "description": "Consulta de IVA, ISR, alertas fiscales, Constancia y CFDI de tus empresas en Synoxa.",
+  "lang": "es-MX",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F4F5F2",
+  "theme_color": "#0F5E63",
+  "icons": [
+    {"src": "iconos/icono-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "iconos/icono-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "iconos/icono-mascara-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
