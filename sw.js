@@ -1,6 +1,6 @@
 // Guarda la app para que abra rápido y sin señal. Los datos los guarda Firestore en su propio caché.
 // Al publicar una versión nueva de la app, sube el número de CACHE.
-const CACHE = "synoxa-movil-1.1.0";
+const CACHE = "synoxa-movil-1.2.0";
 const ARCHIVOS = ["./", "index.html", "app.js", "config.js", "manifest.webmanifest",
   "iconos/icono-192.png", "iconos/icono-512.png", "iconos/apple-touch-icon.png"];
 

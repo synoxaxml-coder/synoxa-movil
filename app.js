@@ -8,7 +8,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
 
-const VERSION_APP = "1.1.0";
+const VERSION_APP = "1.2.0";
 const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre",
   "Noviembre", "Diciembre"];
 const TIPOS = { I: "Ingreso", E: "Egreso", P: "Pago", N: "Nómina", T: "Traslado", R: "Retención" };
@@ -77,8 +77,51 @@ async function cargarTodo(forzar = false) {
   E.perfil = leerDatos(p);
   E.empresas = {};
   emps.forEach((s) => { const d = leerDatos(s); if (d) E.empresas[s.id] = d; });
-  if (forzar) { E.anios = {}; E.cfdi = {}; }
+  if (forzar) { E.anios = {}; E.cfdi = {}; limpiarPdfs(); }
   E.cargado = true;
+}
+
+// ---- PDF de Constancia y Opinión (Synoxa 1.3.0 los sube en empresas/{rfc}/pdf/{csf|opinion})
+const PDFS = {};   // "rfc/tipo" -> {url, archivo, nombre} | null (no hay)
+function limpiarPdfs() {
+  for (const k of Object.keys(PDFS)) { if (PDFS[k]?.url) URL.revokeObjectURL(PDFS[k].url); delete PDFS[k]; }
+}
+async function cargarPdf(rfc, tipo) {
+  const k = `${rfc}/${tipo}`;
+  if (!(k in PDFS)) {
+    const d = leerDatos(await getDoc(doc(db, "usuarios", E.usuario.uid, "empresas", rfc, "pdf", tipo)));
+    if (!d?.pdf) { PDFS[k] = null; return null; }
+    const bin = atob(d.pdf), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const nombre = d.nombre || `${tipo} ${rfc}.pdf`;
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    let archivo = null;
+    try { archivo = new File([blob], nombre, { type: "application/pdf" }); } catch {}
+    PDFS[k] = { url: URL.createObjectURL(blob), archivo, nombre };
+  }
+  return PDFS[k];
+}
+function abrirPdf(p) {
+  const a = document.createElement("a");
+  a.href = p.url; a.target = "_blank"; a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function descargarPdf(p) {
+  const a = document.createElement("a");
+  a.href = p.url; a.download = p.nombre;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+async function compartirPdf(p, titulo) {
+  if (p.archivo && navigator.canShare && navigator.canShare({ files: [p.archivo] })) {
+    try { await navigator.share({ files: [p.archivo], title: titulo }); } catch (e) { if (e?.name !== "AbortError") descargarPdf(p); }
+  } else {
+    descargarPdf(p); toast("PDF descargado");
+  }
+}
+function botonesPdf(emp, tipo) {
+  if (!emp.docs_sat?.[tipo]?.pdf) return "";
+  return `<div class="acciones"><button class="btn suave" data-pdf="${tipo}" data-pdf-accion="ver">Ver PDF</button>
+    <button class="btn suave" data-pdf="${tipo}" data-pdf-accion="compartir">Compartir</button></div>`;
 }
 
 async function datosAnio(rfc, anio) {
@@ -327,7 +370,11 @@ async function pintarEmpresa() {
     `<button class="${k === E.pestana ? "activa" : ""}" data-ir="#/e/${encodeURIComponent(E.rfc)}/${k}">${t}</button>`).join("")}</nav>`;
   raiz.innerHTML = cab + `<div class="cargando"><div class="giro"></div>Cargando ...</div></main>`;
   let cuerpo = "";
-  if (E.pestana === "sat") cuerpo = vistaSat(emp);
+  if (E.pestana === "sat") {
+    cuerpo = vistaSat(emp);
+    // se bajan de una vez para que "Ver PDF" y "Compartir" respondan al primer toque
+    for (const t of ["csf", "opinion"]) if (emp.docs_sat?.[t]?.pdf) cargarPdf(E.rfc, t).catch(() => {});
+  }
   else if (E.pestana === "cfdi") cuerpo = await vistaCfdi(emp);
   else {
     const d = await datosAnio(E.rfc, E.anio);
@@ -476,6 +523,7 @@ function vistaSat(emp) {
       const et = /^C\.P\./.test(p) ? "Código postal" : /r[ée]gimen/i.test(p) ? "Régimen" : "Domicilio";
       h += `<div class="dato"><span>${et}</span><span>${esc(p.replace(/^C\.P\.\s*/, ""))}</span></div>`;
     }
+    h += botonesPdf(emp, "csf");
   }
   h += `</div><div class="tarjeta"><h3>Opinión de cumplimiento (32-D)</h3>`;
   if (!op) h += `<p class="nota">No se ha descargado. En Synoxa: pestaña Documentos SAT.</p>`;
@@ -484,9 +532,11 @@ function vistaSat(emp) {
       <div class="dato"><span>Descargada</span><span>${esc(fechaHora(op.fecha))}</span></div>
       ${op.detalle ? `<div class="dato"><span>Folio</span><span>${esc(op.detalle.replace(/^Folio\s*/, ""))}</span></div>` : ""}`;
     if (neg) h += `<div class="aviso" style="margin-top:10px">Opinión negativa: revisar obligaciones y créditos fiscales pendientes.</div>`;
+    h += botonesPdf(emp, "opinion");
   }
-  h += `</div><p class="nota">Los PDF se quedan en la PC (Documentos\\Synoxa\\Documentos SAT). Para volver a
-    descargarlos usa Synoxa.</p>`;
+  const hayPdf = emp.docs_sat?.csf?.pdf || emp.docs_sat?.opinion?.pdf;
+  h += `</div><p class="nota">${hayPdf ? "Se muestra el PDF más reciente de cada documento. " : "Los PDF no se han subido "
+    + "(en Synoxa: Herramientas > Synoxa Móvil > Opciones). "}Para descargar uno nuevo del SAT usa Synoxa en la PC.</p>`;
   return h;
 }
 
@@ -577,8 +627,20 @@ function hoja(contenido) {
 
 // ------------------------------------------------------------------ eventos (delegados)
 document.addEventListener("click", async (ev) => {
-  const t = ev.target.closest("[data-ir],[data-accion],[data-filtro],[data-fila],[data-vista],[data-copiar],[data-uuid],[data-copiar-enlace]");
+  const t = ev.target.closest("[data-ir],[data-accion],[data-filtro],[data-fila],[data-vista],[data-copiar],[data-uuid],[data-copiar-enlace],[data-pdf]");
   if (!t) return;
+  if (t.dataset.pdf) {
+    const tipo = t.dataset.pdf, k = `${E.rfc}/${tipo}`;
+    let p = PDFS[k];
+    if (p === undefined) {
+      toast("Cargando PDF ...");
+      try { p = await cargarPdf(E.rfc, tipo); } catch (e) { toast(mensajeError(e)); return; }
+    }
+    if (!p) { toast("El PDF no está en Synoxa Móvil. Sincroniza desde Synoxa."); return; }
+    const titulo = (tipo === "csf" ? "Constancia de Situación Fiscal " : "Opinión de cumplimiento ") + E.rfc;
+    if (t.dataset.pdfAccion === "compartir") await compartirPdf(p, titulo); else abrirPdf(p);
+    return;
+  }
   if (t.dataset.copiarEnlace !== undefined) {
     try { await navigator.clipboard.writeText(t.dataset.copiarEnlace); toast("Enlace copiado"); }
     catch { prompt("Copia el enlace:", t.dataset.copiarEnlace); }
